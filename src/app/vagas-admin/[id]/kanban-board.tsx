@@ -165,7 +165,9 @@ export function KanbanBoard({
   const selected = applications.find((a) => a.id === selectedId) ?? null;
 
   return (
-    <div>
+    // Ocupa a altura que a página der: avisos e a barra de seleção em bloco
+    // encolhem o quadro em vez de empurrá-lo para fora da tela.
+    <div className="flex h-full min-h-0 flex-col">
       {moveError && (
         <p className="mb-4 rounded-md bg-error/10 px-4 py-3 text-body-sm text-error">{moveError}</p>
       )}
@@ -244,23 +246,26 @@ export function KanbanBoard({
         </div>
       )}
 
-      <div className="flex gap-4 overflow-x-auto pb-4">
+      {/* Cada coluna rola por dentro, então a barra lateral (quando a janela é
+          estreita demais para as 6 etapas) fica sempre à vista. */}
+      <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto pb-2">
         {columns.map((col) => (
           <div
             key={col.key}
-            className="flex w-72 shrink-0 flex-col rounded-xl border border-border bg-bg-surface"
+            className="group flex min-h-0 w-72 shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-bg-surface lg:w-auto lg:min-w-48 lg:flex-1 lg:basis-0"
           >
-            <div className="flex items-center justify-between border-b border-border px-4 py-3">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2.5">
               <span className="font-display text-body-sm font-semibold text-fg">{col.label}</span>
               <span className="rounded-full bg-bg-surface-2 px-2 py-0.5 text-caption font-medium text-fg-muted">
                 {col.items.length}
               </span>
             </div>
-            <div className="flex flex-1 flex-col gap-2.5 p-3">
+            {/* pb-20 na última: o botão flutuante do WhatsApp cobre esse canto. */}
+            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-y-contain p-2 group-last:pb-20">
               {col.items.map((app) => (
                 <div
                   key={app.id}
-                  className="rounded-lg border border-border bg-bg p-3 transition-ryze hover:border-accent-500/50 hover:shadow-glow-sm"
+                  className="shrink-0 rounded-lg border border-border bg-bg p-2.5 transition-ryze hover:border-accent-500/50 hover:shadow-glow-sm"
                 >
                   <div className="flex items-start gap-2">
                     <input
@@ -312,7 +317,7 @@ export function KanbanBoard({
                       )}
                     </div>
                   </div>
-                  <div className="mt-2.5 pl-[1.375rem]">
+                  <div className="mt-2">
                     <Select
                       value={app.pipelineStatus}
                       onChange={(e) => handleStatusChange(app.id, e.target.value as ApplicationStatus)}

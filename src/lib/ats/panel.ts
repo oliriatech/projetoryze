@@ -38,6 +38,12 @@ export interface PanelJob {
   city: string | null;
   salaryMin: number | null;
   salaryMax: number | null;
+  /** Condições da vaga, já em texto (opcionais: vagas antigas não têm). */
+  workModel?: string | null;
+  contractType?: string | null;
+  benefits?: string[];
+  /** aberta | pausada | encerrada */
+  status?: string | null;
 }
 
 export const FUNNEL_STEPS = [
@@ -83,6 +89,24 @@ export interface StageDurationRow {
   samples: number;
 }
 
+/** Quem parou numa etapa do funil e por quê (ligação funil -> motivos). */
+export interface FunnelLoss {
+  /** Etapa onde a pessoa parou (1 = triagem ... 4 = enviada ao cliente). */
+  stage: number;
+  label: string;
+  /** Chegaram a esta etapa. */
+  reached: number;
+  /** Não chegaram à etapa seguinte. */
+  lost: number;
+  /** Desses, quantos foram descartados (o resto segue em andamento). */
+  rejected: number;
+  active: number;
+  reasons: { key: string; label: string; group: RejectionGroup | null; count: number }[];
+}
+
+/** Fase da vaga: muda a pergunta que o fim do painel responde. */
+export type JobPhase = "buscando" | "finalistas" | "encerrada";
+
 /** Vaga parecida (mesmo cargo, sem o nível) já aberta na Ryze. */
 export interface HistoryRow {
   jobId: string;
@@ -106,10 +130,22 @@ export interface SuggestedCeiling {
   sample: number;
   /** Percentual da mesma base que o teto atual alcança. */
   currentCoverage: number | null;
+  /** Base abaixo de RELIABLE_SAMPLE: mostrar, mas avisar que pode mudar. */
+  smallBase: boolean;
+}
+
+/** Uma simulação de teto: quantos da base ele alcança. */
+export interface CeilingOption {
+  kind: "atual" | "mais_10" | "sugerido";
+  value: number;
+  reached: number;
+  sample: number;
+  pct: number;
 }
 
 export interface JobPanel {
   job: PanelJob;
+  phase: JobPhase;
   totals: {
     applications: number;
     finalists: number;
@@ -119,6 +155,7 @@ export interface JobPanel {
     daysToFirstFinalist: number | null;
   };
   funnel: FunnelRow[];
+  losses: FunnelLoss[];
   channels: ChannelRow[];
   salary: {
     informed: number;
@@ -130,6 +167,16 @@ export interface JobPanel {
     pctWithin10: number | null;
     points: SalaryPoint[];
     suggestedCeiling: SuggestedCeiling | null;
+    /** Quantas pretensões cabem na faixa, ficam até 10% acima ou mais de 10% acima. */
+    fitCounts: { dentro: number; ate_10: number; acima_10: number };
+    /**
+     * Onde o mercado (os candidatos desta vaga) se concentra: metade do meio
+     * das pretensões (do 25º ao 75º percentil) e o valor do meio. `position`
+     * compara a faixa da vaga com o valor do meio.
+     */
+    market: { low: number; mid: number; high: number; sample: number; position: "dentro" | "abaixo" | "acima" | null } | null;
+    /** "Se o teto for X, alcança Y% da base" para o teto atual, +10% e o sugerido. */
+    ceilingOptions: CeilingOption[];
   };
   reasons: ReasonRow[];
   reasonGroups: ReasonRow[];
@@ -143,6 +190,8 @@ export interface JobPanel {
 
 export const SUGGESTED_CEILING_TARGET = 70;
 const MIN_QUALIFIED_SAMPLE = 5;
+/** A partir daqui o teto sugerido já é base para conversar com o cliente. */
+export const RELIABLE_SAMPLE = 8;
 
 /** Percentil pelo método do posto mais próximo (valor que alcança p% da base). */
 export function percentile(values: number[], p: number): number | null {
@@ -218,8 +267,41 @@ export function computeJobPanel(
     return { label: step.label, count, conversion: prev === null ? null : pct(count, prev) };
   });
 
+  // Onde cada pessoa parou e por quê
+  const LOSS_LABEL: Record<number, string> = {
+    1: "Pararam na triagem",
+    2: "Pararam no contato",
+    3: "Pararam na entrevista Ryze",
+    4: "Pararam no cliente",
+  };
+  const losses: FunnelLoss[] = [1, 2, 3, 4].map((stage) => {
+    const stopped = applications.filter((a) => (maxStage.get(a.id) ?? 1) === stage);
+    const rejectedHere = stopped.filter((a) => a.pipelineStatus === "rejeitado");
+    const byReason = new Map<string, number>();
+    for (const a of rejectedHere) {
+      const k = a.rejectionReason ?? "sem_motivo";
+      byReason.set(k, (byReason.get(k) ?? 0) + 1);
+    }
+    return {
+      stage,
+      label: LOSS_LABEL[stage],
+      reached: reached(stage),
+      lost: stopped.length,
+      rejected: rejectedHere.length,
+      active: stopped.length - rejectedHere.length,
+      reasons: [...byReason.entries()]
+        .map(([key, count]) => {
+          const r = REJECTION_REASONS.find((x) => x.value === key);
+          return { key, label: r?.label ?? "Sem motivo registrado", group: r?.group ?? null, count };
+        })
+        .sort((a, b) => b.count - a.count),
+    };
+  });
+
+  
   // Totais
   const finalists = reached(4);
+  const phase: JobPhase = job.status === "encerrada" ? "encerrada" : finalists > 0 ? "finalistas" : "buscando";
   const hired = reached(5);
   const firstFinalistAt = events
     .filter((e) => FUNNEL_ORDER[e.toStatus] === 4)
@@ -329,10 +411,28 @@ export function computeJobPanel(
           value: Math.ceil(p70 / 100) * 100,
           basis: basisApps === qualified ? "qualificados" : "todos",
           sample: basisValues.length,
+          smallBase: basisValues.length < RELIABLE_SAMPLE,
           currentCoverage:
             job.salaryMax !== null ? pct(basisValues.filter((v) => v <= (job.salaryMax as number)).length, basisValues.length) : null,
         }
       : null;
+
+  const ceilingOptions: CeilingOption[] = [];
+  if (basisValues.length >= MIN_QUALIFIED_SAMPLE) {
+    const option = (kind: CeilingOption["kind"], value: number): CeilingOption => {
+      const reachedCount = basisValues.filter((v) => v <= value).length;
+      return { kind, value, reached: reachedCount, sample: basisValues.length, pct: pct(reachedCount, basisValues.length) as number };
+    };
+    if (job.salaryMax !== null) {
+      ceilingOptions.push(option("atual", job.salaryMax));
+      const plus10 = Math.ceil((job.salaryMax * 1.1) / 100) * 100;
+      if (!suggestedCeiling || Math.abs(plus10 - suggestedCeiling.value) >= 100) ceilingOptions.push(option("mais_10", plus10));
+    }
+    if (suggestedCeiling && (job.salaryMax === null || suggestedCeiling.value !== job.salaryMax)) {
+      ceilingOptions.push(option("sugerido", suggestedCeiling.value));
+    }
+    ceilingOptions.sort((a, b) => a.value - b.value);
+  }
 
   const interviewedExpected = withExpected
     .filter((a) => (maxStage.get(a.id) ?? 1) >= 3)
@@ -340,6 +440,7 @@ export function computeJobPanel(
 
   return {
     job,
+    phase,
     totals: {
       applications: applications.length,
       finalists,
@@ -349,6 +450,7 @@ export function computeJobPanel(
       daysToFirstFinalist: firstFinalistAt ? daysBetween(job.createdAt, firstFinalistAt) : null,
     },
     funnel,
+    losses,
     channels,
     salary: {
       informed: withExpected.length,
@@ -360,6 +462,13 @@ export function computeJobPanel(
       pctWithin10: comparable ? pct(fits.filter((f) => f === "ate_10").length, comparable) : null,
       points,
       suggestedCeiling,
+      fitCounts: {
+        dentro: fits.filter((f) => f === "dentro").length,
+        ate_10: fits.filter((f) => f === "ate_10").length,
+        acima_10: fits.filter((f) => f === "acima_10").length,
+      },
+      ceilingOptions,
+      market: marketBand(expectedValues, job.salaryMin, job.salaryMax),
     },
     reasons,
     reasonGroups,
@@ -368,6 +477,18 @@ export function computeJobPanel(
     history: [],
     insights: [],
   };
+}
+
+/**
+ * Faixa do mercado e posição da vaga. Regra do selo, pelo valor do meio
+ * (metade dos candidatos pede menos, metade pede mais): teto da vaga abaixo
+ * dele = "abaixo"; piso da vaga acima dele = "acima"; senão "dentro".
+ */
+function marketBand(values: number[], min: number | null, max: number | null): JobPanel["salary"]["market"] {
+  if (values.length < MIN_QUALIFIED_SAMPLE) return null;
+  const mid = median(values) as number;
+  const position = max === null ? null : max < mid ? "abaixo" : min !== null && min > mid ? "acima" : "dentro";
+  return { low: percentile(values, 25) as number, mid, high: percentile(values, 75) as number, sample: values.length, position };
 }
 
 function brl(v: number): string {

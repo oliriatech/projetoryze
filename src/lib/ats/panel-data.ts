@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { buildInsights, computeJobPanel, median, normalizeRoleTitle, type HistoryRow, type JobPanel } from "./panel";
-import { ceilingFit } from "./compensation";
+import { BENEFITS, CONTRACT_TYPES, WORK_MODELS, ceilingFit, labelOf } from "./compensation";
 import { normalizeStatus } from "./pipeline";
 
 /**
@@ -17,7 +17,7 @@ export async function loadJobPanel(
 ): Promise<JobPanel | null> {
   const { data: job } = await supabase
     .from("ats_job_postings")
-    .select("id, title, created_at")
+    .select("id, title, created_at, status")
     .eq("id", jobId)
     .maybeSingle();
   if (!job) return null;
@@ -25,7 +25,7 @@ export async function loadJobPanel(
   const [{ data: compensation }, { data: applications }] = await Promise.all([
     supabase
       .from("ats_job_compensation")
-      .select("client_name, city, salary_min, salary_max")
+      .select("client_name, city, salary_min, salary_max, work_model, contract_type, benefits")
       .eq("job_posting_id", jobId)
       .maybeSingle(),
     supabase
@@ -49,10 +49,14 @@ export async function loadJobPanel(
     {
       title: job.title,
       createdAt: job.created_at,
+      status: job.status,
       clientName: compensation?.client_name ?? null,
       city: compensation?.city ?? null,
       salaryMin: compensation?.salary_min ?? null,
       salaryMax: compensation?.salary_max ?? null,
+      workModel: labelOf(WORK_MODELS, compensation?.work_model),
+      contractType: labelOf(CONTRACT_TYPES, compensation?.contract_type),
+      benefits: ((compensation?.benefits as string[] | null) ?? []).map((b) => labelOf(BENEFITS, b) ?? b),
     },
     (applications ?? []).map((a) => ({
       id: a.id,

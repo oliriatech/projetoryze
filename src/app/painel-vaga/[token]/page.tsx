@@ -1,7 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Logo } from "@/components/brand/logo";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { loadJobPanel } from "@/lib/ats/panel-data";
 import { JobPanelView } from "@/components/ats/job-panel-view";
@@ -40,18 +38,9 @@ export default async function PainelClientePage({ params }: { params: Promise<{ 
 
   return (
     <div className="light min-h-screen bg-bg text-fg">
-      <div className="mx-auto max-w-5xl px-5 py-10">
-        <Link href="/" aria-label="Ryze — início">
-          <Logo size="md" />
-        </Link>
-        <h1 className="mt-6 font-display text-display-md font-semibold text-fg">{panel.job.title}</h1>
-        <p className="mt-1 text-body-sm text-fg-muted">
-          {[panel.job.clientName, panel.job.city].filter(Boolean).join(" · ")}
-          {panel.job.clientName || panel.job.city ? " · " : ""}Atualizado em {updatedAt}
-        </p>
-        <div className="mt-8">
-          <JobPanelView panel={panel} variant="cliente" />
-        </div>
+      <div className="mx-auto max-w-5xl px-3 py-4 sm:px-5 sm:py-10">
+        <h1 className="sr-only">Painel da vaga {panel.job.title}</h1>
+        <JobPanelView panel={panel} variant="cliente" brand updatedAt={updatedAt} />
         <p className="mt-8 text-caption text-fg-muted">
           Painel gerado pela Ryze Consultoria. Os dados de candidatos são tratados conforme a LGPD: este painel mostra
           apenas números agregados.

@@ -214,8 +214,8 @@ function Hero({
       <>
         Entregamos{" "}
         <Grad>
-          {plural(totals.finalists, "finalista", "finalistas")} em{" "}
-          {plural(days, "dia", "dias")}
+          {plural(totals.finalists, "finalista", "finalistas")}{" "}
+          {days === 0 ? "no mesmo dia" : `em ${plural(days, "dia", "dias")}`}
         </Grad>
         .
       </>
@@ -1085,7 +1085,8 @@ function DeliveryStep({
               "finalistas entregues",
             )}
           </Hi>{" "}
-          em {plural(days, "dia", "dias")}, depois de analisar{" "}
+          {days === 0 ? "no mesmo dia" : `em ${plural(days, "dia", "dias")}`},
+          depois de analisar{" "}
           {plural(totals.applications, "candidatura", "candidaturas")}.
         </>
       }

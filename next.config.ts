@@ -31,6 +31,8 @@ const nextConfig: NextConfig = {
       "./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
     ],
     "/vagas/[slug]": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],
+    // Pacote dos finalistas (2026-12-11): lê o texto dos currículos.
+    "/vagas-admin/[id]/relatorio": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],
   },
   // Reformulação de /produtos em 2026-07-26: só a Academy e a Cultura têm
   // produto pronto. Educação Corporativa virou a landing dedicada da

@@ -6,6 +6,7 @@ import { logAiUsage } from "@/lib/ai/usage";
 import { extractPdfText } from "@/lib/pdf";
 import { findUserIdByEmail } from "@/lib/admin/find-user-by-email";
 import { createApplicationTalentPoolEntry } from "@/lib/talent-pool";
+import { parseApplicationCandidateData } from "@/lib/ats/compensation";
 
 export interface ApplicationState {
   status: "idle" | "success" | "error";
@@ -48,8 +49,14 @@ export async function submitApplication(
   const acceptedTerms = formData.get("terms") === "on";
   const file = formData.get("resume");
 
-  if (!jobPostingId || !name || !email) {
-    return { status: "error", message: "Preencha nome e e-mail." };
+  if (!jobPostingId || !name || !email || !phone) {
+    return { status: "error", message: "Preencha nome, e-mail e WhatsApp." };
+  }
+  // Remuneração e origem (ver 0029). Validado antes do upload e da chamada de
+  // IA, pra não gastar nada com uma candidatura que vai voltar com erro.
+  const candidateData = parseApplicationCandidateData(formData);
+  if (!candidateData.ok) {
+    return { status: "error", message: candidateData.message };
   }
   // O checkbox já é `required` no HTML, mas o servidor nunca confia só na
   // validação do client (mesmo padrão do cadastro de candidato).
@@ -175,12 +182,16 @@ Responda SOMENTE com um objeto JSON válido (sem markdown, sem \`\`\`, sem texto
     .from("ats_applications")
     .insert({
       job_posting_id: jobPostingId,
+      privacy_consent_at: new Date().toISOString(),
       candidate_user_id: candidateUserId,
       name,
       email,
       phone: phone || null,
       resume_storage_path: resumeStoragePath,
       linkedin_url: linkedinUrl || null,
+      // Não entra no prompt de aderência acima: o score avalia o currículo,
+      // e salário não deve pesar nessa nota.
+      ...candidateData.value,
       score: score.score,
       score_reasoning: score.reasoning || null,
     })
@@ -190,6 +201,15 @@ Responda SOMENTE com um objeto JSON válido (sem markdown, sem \`\`\`, sem texto
   if (insertError || !application) {
     console.error("Failed to save ATS application", insertError);
     return { status: "error", message: "Não foi possível registrar sua candidatura agora. Tente novamente." };
+  }
+
+  // Primeiro registro do histórico de etapas (0031). Best-effort: a
+  // candidatura já está salva.
+  const { error: eventError } = await supabase
+    .from("ats_application_stage_events")
+    .insert({ application_id: application.id, from_status: null, to_status: "triagem" });
+  if (eventError) {
+    console.error("Failed to record ATS stage event", eventError);
   }
 
   if (answers.length > 0) {

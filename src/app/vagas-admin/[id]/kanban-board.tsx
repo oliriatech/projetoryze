@@ -1,17 +1,29 @@
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
-import { updateApplicationStatus, type ApplicationStatus } from "../actions";
+import { updateApplicationStatus } from "../actions";
+import { REJECTION_REASONS, STAGES, rejectionLabel, type ApplicationStatus } from "@/lib/ats/pipeline";
 import { Select } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { CandidateDetailModal } from "./candidate-detail-modal";
 import { cn } from "@/lib/utils";
+import { SalaryFitBadge } from "@/components/ats/salary-fit-badge";
+import { SOURCES, labelOf } from "@/lib/ats/compensation";
 
 export interface AnswerItem {
   question: string;
   /** `null` = pergunta adicionada à vaga depois desta candidatura. */
   answer: string | null;
   addedAfterApplication?: boolean;
+}
+
+export interface InterviewItem {
+  id: string;
+  title: string | null;
+  shareUrl: string | null;
+  date: string | null;
+  summary: string | null;
+  hasTranscript: boolean;
 }
 
 export interface KanbanApplication {
@@ -29,23 +41,42 @@ export interface KanbanApplication {
   answers: AnswerItem[];
   /** Descrição/requisitos da vaga mudaram depois deste envio — a nota de aderência saiu de outra régua. */
   jobEditedAfterApplication: boolean;
+  // Dados do formulário (0029) — null em candidaturas anteriores.
+  city: string | null;
+  employmentStatus: string | null;
+  currentSalary: number | null;
+  expectedSalary: number | null;
+  /** Pretensão confirmada na abordagem (0030). Quando existe, é a que vale. */
+  confirmedExpectedSalary: number | null;
+  currentBenefits: string[];
+  availability: string | null;
+  source: string | null;
+  recruiterNotes: string | null;
+  rejectionReason: string | null;
+  /** Retorno de reprovação programado (0034): data prevista e cancelamento. */
+  rejectionEmailScheduledFor: string | null;
+  rejectionEmailCancelledAt: string | null;
+  /** Entrevistas do Fathom ligadas a esta candidatura (0033). */
+  interviews: InterviewItem[];
 }
 
-export const STAGES: { key: ApplicationStatus; label: string }[] = [
-  { key: "triagem", label: "Triagem" },
-  { key: "contato", label: "Contato" },
-  { key: "entrevista_ryze", label: "Entrevista Ryze" },
-  { key: "entrevista_rh", label: "Entrevista RH" },
-  { key: "contratado", label: "Contratado" },
-  { key: "rejeitado", label: "Rejeitado" },
-];
+// Mantido para os imports existentes (ficha do candidato).
+export { STAGES };
 
 export function KanbanBoard({
   jobId,
   applications: initialApplications,
+  salaryMin,
+  salaryMax,
+  jobTitle,
+  jobCity,
 }: {
   jobId: string;
   applications: KanbanApplication[];
+  salaryMin: number | null;
+  salaryMax: number | null;
+  jobTitle: string;
+  jobCity: string | null;
 }) {
   // Estado local otimista — a troca de coluna precisa parecer instantânea;
   // `revalidatePath` na Server Action já mantém o servidor consistente, mas
@@ -56,13 +87,54 @@ export function KanbanBoard({
   const [bulkTarget, setBulkTarget] = useState<ApplicationStatus>(STAGES[0].key);
   const [, startTransition] = useTransition();
 
-  function handleStatusChange(applicationId: string, next: ApplicationStatus) {
+  // Mover para "Rejeitado" pede o motivo antes (0031). Enquanto o motivo não
+  // é escolhido, nada muda na tela nem no banco.
+  const [pendingReject, setPendingReject] = useState<string[] | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+  const [moveError, setMoveError] = useState<string | null>(null);
+
+  function applyMove(ids: string[], next: ApplicationStatus, reason: string | null) {
+    const idSet = new Set(ids);
+    const previous = applications;
+    setMoveError(null);
     setApplications((prev) =>
-      prev.map((a) => (a.id === applicationId ? { ...a, pipelineStatus: next } : a))
+      prev.map((a) =>
+        idSet.has(a.id) ? { ...a, pipelineStatus: next, rejectionReason: next === "rejeitado" ? reason : null } : a
+      )
     );
     startTransition(async () => {
-      await updateApplicationStatus(applicationId, jobId, next);
+      try {
+        const states = await Promise.all(ids.map((id) => updateApplicationStatus(id, jobId, next, reason)));
+        const byId = new Map(ids.map((id, i) => [id, states[i]]));
+        setApplications((prev) => prev.map((a) => (byId.has(a.id) ? { ...a, ...byId.get(a.id) } : a)));
+      } catch {
+        // Volta o quadro ao estado anterior em vez de mostrar uma etapa que
+        // não foi salva.
+        setApplications(previous);
+        setMoveError("Não foi possível mover. Recarregue a página e tente de novo.");
+      }
     });
+  }
+
+  function handleStatusChange(applicationId: string, next: ApplicationStatus) {
+    if (next === "rejeitado") {
+      setRejectReason("");
+      setPendingReject([applicationId]);
+      return;
+    }
+    applyMove([applicationId], next, null);
+  }
+
+  function confirmReject() {
+    if (!pendingReject || !rejectReason) return;
+    applyMove(pendingReject, "rejeitado", rejectReason);
+    setPendingReject(null);
+  }
+
+  function handleApproachSaved(applicationId: string, confirmedExpectedSalary: number | null, recruiterNotes: string | null) {
+    setApplications((prev) =>
+      prev.map((a) => (a.id === applicationId ? { ...a, confirmedExpectedSalary, recruiterNotes } : a))
+    );
   }
 
   function toggleSelected(applicationId: string) {
@@ -76,13 +148,13 @@ export function KanbanBoard({
 
   function applyBulkMove() {
     const ids = Array.from(selectedIds);
-    setApplications((prev) =>
-      prev.map((a) => (selectedIds.has(a.id) ? { ...a, pipelineStatus: bulkTarget } : a))
-    );
     setSelectedIds(new Set());
-    startTransition(async () => {
-      await Promise.all(ids.map((id) => updateApplicationStatus(id, jobId, bulkTarget)));
-    });
+    if (bulkTarget === "rejeitado") {
+      setRejectReason("");
+      setPendingReject(ids);
+      return;
+    }
+    applyMove(ids, bulkTarget, null);
   }
 
   const columns = useMemo(
@@ -94,6 +166,58 @@ export function KanbanBoard({
 
   return (
     <div>
+      {moveError && (
+        <p className="mb-4 rounded-md bg-error/10 px-4 py-3 text-body-sm text-error">{moveError}</p>
+      )}
+
+      {pendingReject && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reject-title"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-ink/60 p-4 backdrop-blur-sm"
+          onClick={() => setPendingReject(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-lg border border-border bg-bg-surface p-6 shadow-glow-md"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="reject-title" className="font-display text-heading-md font-semibold text-fg">
+              Motivo da rejeição
+            </h2>
+            <p className="mt-1 text-body-sm text-fg-muted">
+              {pendingReject.length > 1
+                ? `O mesmo motivo vale para os ${pendingReject.length} candidatos selecionados.`
+                : "Obrigatório. É o que alimenta os motivos de descarte no painel da vaga."}
+            </p>
+            <Select
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              className="mt-4"
+              aria-label="Motivo da rejeição"
+              autoFocus
+            >
+              <option value="" disabled>
+                Selecione o motivo
+              </option>
+              {REJECTION_REASONS.map((r) => (
+                <option key={r.value} value={r.value}>
+                  {r.label}
+                </option>
+              ))}
+            </Select>
+            <div className="mt-5 flex justify-end gap-2">
+              <Button type="button" variant="ghost" size="sm" onClick={() => setPendingReject(null)}>
+                Cancelar
+              </Button>
+              <Button type="button" size="sm" onClick={confirmReject} disabled={!rejectReason}>
+                Rejeitar
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {selectedIds.size > 0 && (
         <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-accent-500/40 bg-accent-500/10 px-4 py-3">
           <span className="text-body-sm font-medium text-fg">
@@ -170,6 +294,22 @@ export function KanbanBoard({
                           </span>
                         )}
                       </div>
+                      {app.pipelineStatus === "rejeitado" && app.rejectionReason && (
+                        <p className="mt-1 text-caption text-fg-muted">{rejectionLabel(app.rejectionReason)}</p>
+                      )}
+                      {(app.expectedSalary !== null || app.source) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <SalaryFitBadge
+                            expected={app.confirmedExpectedSalary ?? app.expectedSalary}
+                            ceiling={salaryMax}
+                          />
+                          {app.source && (
+                            <span className="rounded-full bg-bg-surface-2 px-2 py-0.5 text-caption text-fg-muted">
+                              {labelOf(SOURCES, app.source)}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                   <div className="mt-2.5 pl-[1.375rem]">
@@ -201,6 +341,12 @@ export function KanbanBoard({
           application={selected}
           onClose={() => setSelectedId(null)}
           onStatusChange={handleStatusChange}
+          onApproachSaved={handleApproachSaved}
+          jobId={jobId}
+          salaryMin={salaryMin}
+          salaryMax={salaryMax}
+          jobTitle={jobTitle}
+          jobCity={jobCity}
         />
       )}
     </div>

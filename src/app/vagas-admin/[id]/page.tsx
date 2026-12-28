@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { headers } from "next/headers";
-import { ArrowLeft, KanbanSquare, Pencil } from "lucide-react";
+import { ArrowLeft, BarChart3, FileText, KanbanSquare, Pencil } from "lucide-react";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { AiMarkdown } from "@/components/ui/ai-markdown";
 import { toMarkdownParagraphs } from "@/lib/ats/format-description";
 import { JobStatusSelect } from "../job-status-select";
+import { SOURCES, TRACKED_SOURCES, labelOf } from "@/lib/ats/compensation";
 import type { JobStatus } from "../actions";
 
 const STATUS_BADGE: Record<JobStatus, "accent-soft" | "neutral" | "outline"> = {
@@ -85,12 +86,26 @@ export default async function VagaAdminDetailPage({
               {applicationCount} candidatura{applicationCount === 1 ? "" : "s"} — quadro kanban por etapa, com análise de aderência.
             </p>
           </div>
-          <Button asChild>
-            <Link href={`/vagas-admin/${job.id}/pipeline`}>
-              <KanbanSquare className="h-4 w-4" />
-              Ver pipeline
-            </Link>
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button asChild variant="secondary">
+              <Link href={`/vagas-admin/${job.id}/painel`}>
+                <BarChart3 className="h-4 w-4" />
+                Painel da vaga
+              </Link>
+            </Button>
+            <Button asChild variant="secondary">
+              <Link href={`/vagas-admin/${job.id}/relatorio`}>
+                <FileText className="h-4 w-4" />
+                Relatório de finalistas
+              </Link>
+            </Button>
+            <Button asChild>
+              <Link href={`/vagas-admin/${job.id}/pipeline`}>
+                <KanbanSquare className="h-4 w-4" />
+                Ver pipeline
+              </Link>
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -105,6 +120,28 @@ export default async function VagaAdminDetailPage({
           <p className="mt-2 whitespace-pre-wrap text-body-sm text-fg-muted">{divulgacaoText}</p>
           <CopyButton text={divulgacaoText} label="Copiar texto" className="mt-3" />
         </div>
+      </div>
+
+      <div className="mt-6 rounded-xl border border-border bg-bg-surface p-6">
+        <h2 className="font-display text-heading-sm font-semibold text-fg">Links por canal</h2>
+        <p className="mt-1 text-body-sm text-fg-muted">
+          Use o link do canal onde for divulgar. Todos levam ao mesmo formulário, e o pipeline registra de onde veio
+          cada candidato. Quem chegar pelo link comum responde &ldquo;Como soube da vaga?&rdquo;.
+        </p>
+        <ul className="mt-4 flex flex-col divide-y divide-border">
+          {TRACKED_SOURCES.map((source) => {
+            const url = `${publicUrl}?origem=${source}`;
+            return (
+              <li key={source} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-body-sm font-medium text-fg">{labelOf(SOURCES, source)}</p>
+                  <p className="break-all text-caption text-fg-muted">{url}</p>
+                </div>
+                <CopyButton text={url} label="Copiar link" />
+              </li>
+            );
+          })}
+        </ul>
       </div>
 
       <details className="mt-6 rounded-xl border border-border bg-bg-surface open:pb-6">

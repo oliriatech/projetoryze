@@ -3,20 +3,22 @@
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/admin/auth";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
-import { maybeSendRejectionEmail } from "@/lib/ats/rejection-email";
+import { maybeCancelRejectionEmail, maybeSendRejectionEmail } from "@/lib/ats/rejection-email";
+import { fetchRecordingContent } from "@/lib/fathom/client";
+import {
+  APPLICATION_STATUSES,
+  NO_REJECTION_EMAIL_REASONS,
+  isRejectionReason,
+  type ApplicationStatus,
+} from "@/lib/ats/pipeline";
+import { isPlausibleMonthly, parseJobCompensation, parseMoney, type JobCompensation } from "@/lib/ats/compensation";
 
 const JOB_STATUSES = ["aberta", "pausada", "encerrada"] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
 
-const APPLICATION_STATUSES = [
-  "triagem",
-  "contato",
-  "entrevista_ryze",
-  "entrevista_rh",
-  "contratado",
-  "rejeitado",
-] as const;
-export type ApplicationStatus = (typeof APPLICATION_STATUSES)[number];
+// Etapas e motivos vivem em src/lib/ats/pipeline.ts (fonte única com o kanban
+// e o painel). Re-exportado aqui só o tipo, para os imports existentes.
+export type { ApplicationStatus } from "@/lib/ats/pipeline";
 
 export interface CreateJobPostingState {
   status: "idle" | "error";
@@ -35,6 +37,28 @@ function slugify(title: string): string {
 
 function randomSuffix(): string {
   return Math.random().toString(36).slice(2, 6);
+}
+
+/**
+ * Grava a remuneração da vaga (tabela privada `ats_job_compensation`, ver
+ * 0029). Upsert: a vaga pode ter sido criada antes desta tabela existir.
+ */
+async function saveJobCompensation(
+  supabase: ReturnType<typeof getSupabaseAdminClient>,
+  jobId: string,
+  compensation: JobCompensation
+): Promise<boolean> {
+  const { error } = await supabase
+    .from("ats_job_compensation")
+    .upsert(
+      { job_posting_id: jobId, ...compensation, updated_at: new Date().toISOString() },
+      { onConflict: "job_posting_id" }
+    );
+  if (error) {
+    console.error("[admin] falha ao salvar remuneração da vaga", error);
+    return false;
+  }
+  return true;
 }
 
 export async function createJobPosting(
@@ -60,6 +84,11 @@ export async function createJobPosting(
 
   if (!title || !description || !requirements) {
     return { status: "error", message: "Preencha título, descrição e requisitos." };
+  }
+
+  const compensation = parseJobCompensation(formData);
+  if (!compensation.ok) {
+    return { status: "error", message: compensation.message };
   }
 
   const supabase = getSupabaseAdminClient();
@@ -97,6 +126,10 @@ export async function createJobPosting(
   if (!jobId) {
     return { status: "error", message: "Não foi possível gerar um link único para a vaga. Tente novamente." };
   }
+
+  // A vaga já existe — falha aqui não desfaz a criação (o admin completaria
+  // em "Editar vaga"); só loga.
+  await saveJobCompensation(supabase, jobId, compensation.value);
 
   if (sourceRequestId) {
     const { error: convertError } = await supabase
@@ -266,6 +299,11 @@ export async function updateJobPosting(
     return { status: "error", message: "Preencha título, descrição e requisitos." };
   }
 
+  const compensation = parseJobCompensation(formData);
+  if (!compensation.ok) {
+    return { status: "error", message: compensation.message };
+  }
+
   const parsedQuestions = parseQuestionsPayload(String(formData.get("questions_payload") || "[]"));
   if (!parsedQuestions.ok) {
     return { status: "error", message: parsedQuestions.message };
@@ -307,6 +345,10 @@ export async function updateJobPosting(
   if (updateError) {
     console.error("[admin] falha ao editar vaga", updateError);
     return { status: "error", message: "Não foi possível salvar as alterações da vaga." };
+  }
+
+  if (!(await saveJobCompensation(supabase, jobId, compensation.value))) {
+    return { status: "error", message: "A vaga foi salva, mas não foi possível salvar a remuneração. Tente de novo." };
   }
 
   // --- Perguntas ---------------------------------------------------------
@@ -457,21 +499,43 @@ export async function updateJobPostingStatus(jobId: string, status: string): Pro
   revalidatePath(`/vagas-admin/${jobId}`);
 }
 
+/**
+ * Move a candidatura de etapa. Rejeitar exige um motivo da lista (0031), e
+ * toda mudança real de etapa vira uma linha em `ats_application_stage_events`
+ * — é o histórico que mede tempo por etapa e funil no painel da vaga.
+ */
 export async function updateApplicationStatus(
   applicationId: string,
   jobId: string,
-  status: string
-): Promise<void> {
-  await requireAdmin();
+  status: string,
+  rejectionReason?: string | null
+): Promise<RejectionEmailState> {
+  const session = await requireAdmin();
 
   if (!APPLICATION_STATUSES.includes(status as ApplicationStatus)) {
     throw new Error("Status inválido.");
   }
+  if (status === "rejeitado" && !isRejectionReason(rejectionReason)) {
+    throw new Error("Escolha o motivo da rejeição.");
+  }
+  const reason = status === "rejeitado" ? (rejectionReason as string) : null;
 
   const supabase = getSupabaseAdminClient();
+
+  const { data: current } = await supabase
+    .from("ats_applications")
+    .select("pipeline_status, rejection_reason")
+    .eq("id", applicationId)
+    .eq("job_posting_id", jobId)
+    .maybeSingle();
+
+  if (!current) {
+    throw new Error("Candidatura não encontrada.");
+  }
+
   const { error } = await supabase
     .from("ats_applications")
-    .update({ pipeline_status: status, updated_at: new Date().toISOString() })
+    .update({ pipeline_status: status, rejection_reason: reason, updated_at: new Date().toISOString() })
     .eq("id", applicationId);
 
   if (error) {
@@ -479,9 +543,210 @@ export async function updateApplicationStatus(
     throw new Error("Não foi possível atualizar o status.");
   }
 
-  if (status === "rejeitado") {
-    await maybeSendRejectionEmail(supabase, applicationId, jobId);
+  const changed = current.pipeline_status !== status || (reason !== null && current.rejection_reason !== reason);
+  if (changed) {
+    const { error: eventError } = await supabase.from("ats_application_stage_events").insert({
+      application_id: applicationId,
+      from_status: current.pipeline_status,
+      to_status: status,
+      rejection_reason: reason,
+      changed_by: session.userId,
+    });
+    if (eventError) {
+      // A etapa já foi salva — perder o registro do histórico não deve
+      // travar o kanban. Loga para investigar.
+      console.error("[admin] falha ao registrar histórico de etapa", eventError);
+    }
+  }
+
+  if (status === "rejeitado" && reason && !NO_REJECTION_EMAIL_REASONS.has(reason)) {
+    await maybeSendRejectionEmail(supabase, applicationId, jobId, reason);
+  } else if (current.pipeline_status === "rejeitado" && status !== "rejeitado") {
+    // Saiu de "Rejeitado" (ex.: movido por engano) dentro das 24 horas:
+    // o aviso programado não sai.
+    await maybeCancelRejectionEmail(supabase, applicationId);
   }
 
   revalidatePath(`/vagas-admin/${jobId}`);
+
+  // Devolve o estado do retorno por e-mail para o card mostrar "agendado
+  // para ..." sem precisar recarregar a página.
+  const { data: emailState } = await supabase
+    .from("ats_applications")
+    .select("rejection_email_scheduled_for, rejection_email_cancelled_at")
+    .eq("id", applicationId)
+    .maybeSingle();
+  return {
+    rejectionEmailScheduledFor: emailState?.rejection_email_scheduled_for ?? null,
+    rejectionEmailCancelledAt: emailState?.rejection_email_cancelled_at ?? null,
+  };
+}
+
+export interface RejectionEmailState {
+  rejectionEmailScheduledFor: string | null;
+  rejectionEmailCancelledAt: string | null;
+}
+
+export interface ApproachResult {
+  ok: boolean;
+  message?: string;
+  confirmedExpectedSalary?: number | null;
+  recruiterNotes?: string | null;
+}
+
+/**
+ * Salva o que o recrutador descobriu na abordagem: pretensão confirmada e
+ * anotações livres (0030). A pretensão digitada pelo candidato no formulário
+ * nunca é sobrescrita — a confirmada fica ao lado e passa a valer nas
+ * comparações com o teto.
+ */
+export async function updateApplicationApproach(
+  applicationId: string,
+  jobId: string,
+  confirmedSalaryRaw: string,
+  notesRaw: string
+): Promise<ApproachResult> {
+  await requireAdmin();
+
+  const raw = confirmedSalaryRaw.trim();
+  const confirmed = raw ? parseMoney(raw) : null;
+  if (raw && (confirmed === null || !isPlausibleMonthly(confirmed))) {
+    return { ok: false, message: "Informe a pretensão confirmada em reais por mês (ex: 3.500,00)." };
+  }
+  const notes = notesRaw.trim() || null;
+
+  const supabase = getSupabaseAdminClient();
+  const { error } = await supabase
+    .from("ats_applications")
+    .update({
+      confirmed_expected_salary: confirmed,
+      recruiter_notes: notes,
+      recruiter_notes_updated_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", applicationId)
+    .eq("job_posting_id", jobId);
+
+  if (error) {
+    console.error("[admin] falha ao salvar dados da abordagem", error);
+    return { ok: false, message: "Não foi possível salvar agora. Tente de novo." };
+  }
+
+  revalidatePath(`/vagas-admin/${jobId}/pipeline`);
+  return { ok: true, confirmedExpectedSalary: confirmed, recruiterNotes: notes };
+}
+
+/**
+ * Link do painel da vaga para o cliente (0032). Gera um token novo e revoga
+ * o anterior, se existir: assim só um link por vaga fica válido.
+ */
+export async function createClientPanelLink(jobId: string): Promise<void> {
+  const session = await requireAdmin();
+  const supabase = getSupabaseAdminClient();
+  const now = new Date().toISOString();
+
+  await supabase
+    .from("ats_job_client_panels")
+    .update({ revoked_at: now })
+    .eq("job_posting_id", jobId)
+    .is("revoked_at", null);
+
+  const token = `${crypto.randomUUID()}${crypto.randomUUID()}`.replace(/-/g, "");
+  const { error } = await supabase
+    .from("ats_job_client_panels")
+    .insert({ job_posting_id: jobId, token, created_by: session.userId });
+
+  if (error) {
+    console.error("[admin] falha ao gerar link do painel do cliente", error);
+    throw new Error("Não foi possível gerar o link.");
+  }
+  revalidatePath(`/vagas-admin/${jobId}/painel`);
+}
+
+export async function revokeClientPanelLink(jobId: string): Promise<void> {
+  await requireAdmin();
+  const supabase = getSupabaseAdminClient();
+  const { error } = await supabase
+    .from("ats_job_client_panels")
+    .update({ revoked_at: new Date().toISOString() })
+    .eq("job_posting_id", jobId)
+    .is("revoked_at", null);
+  if (error) {
+    console.error("[admin] falha ao revogar link do painel do cliente", error);
+    throw new Error("Não foi possível desativar o link.");
+  }
+  revalidatePath(`/vagas-admin/${jobId}/painel`);
+}
+
+/**
+ * Liga à mão uma reunião do Fathom que chegou sem candidato (0033) e busca o
+ * resumo e a transcrição na API do Fathom. Se a API não responder, a ligação
+ * fica feita mesmo assim, com o link da gravação.
+ */
+export async function linkInterview(interviewId: string, applicationId: string): Promise<{ ok: boolean; message?: string }> {
+  await requireAdmin();
+  const supabase = getSupabaseAdminClient();
+
+  const { data: interview } = await supabase
+    .from("ats_interviews")
+    .select("id, recording_id")
+    .eq("id", interviewId)
+    .maybeSingle();
+  const { data: application } = await supabase
+    .from("ats_applications")
+    .select("id, job_posting_id")
+    .eq("id", applicationId)
+    .maybeSingle();
+  if (!interview || !application) {
+    return { ok: false, message: "Entrevista ou candidato não encontrado." };
+  }
+
+  const content = await fetchRecordingContent(interview.recording_id);
+  const { error } = await supabase
+    .from("ats_interviews")
+    .update({
+      application_id: application.id,
+      status: "vinculada",
+      summary_markdown: content.summary,
+      transcript_text: content.transcript,
+      linked_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", interview.id);
+
+  if (error) {
+    console.error("[admin] falha ao ligar entrevista", error);
+    return { ok: false, message: "Não foi possível ligar a entrevista." };
+  }
+
+  revalidatePath("/vagas-admin/entrevistas");
+  revalidatePath(`/vagas-admin/${application.job_posting_id}/pipeline`);
+  return {
+    ok: true,
+    message: content.summary || content.transcript ? undefined : "Ligada, mas o Fathom não devolveu o resumo. Confira a FATHOM_API_KEY.",
+  };
+}
+
+export async function ignoreInterview(interviewId: string): Promise<void> {
+  await requireAdmin();
+  const supabase = getSupabaseAdminClient();
+  const { error } = await supabase
+    .from("ats_interviews")
+    .update({ status: "ignorada", updated_at: new Date().toISOString() })
+    .eq("id", interviewId)
+    .eq("status", "pendente");
+  if (error) {
+    console.error("[admin] falha ao ignorar entrevista", error);
+    throw new Error("Não foi possível ignorar.");
+  }
+  revalidatePath("/vagas-admin/entrevistas");
+}
+
+/** Botão "Cancelar envio" da ficha do candidato. */
+export async function cancelScheduledRejectionEmail(applicationId: string, jobId: string): Promise<boolean> {
+  await requireAdmin();
+  const supabase = getSupabaseAdminClient();
+  const cancelled = await maybeCancelRejectionEmail(supabase, applicationId);
+  revalidatePath(`/vagas-admin/${jobId}/pipeline`);
+  return cancelled;
 }

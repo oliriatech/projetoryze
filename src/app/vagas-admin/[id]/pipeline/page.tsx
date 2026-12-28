@@ -163,17 +163,21 @@ export default async function VagaPipelinePage({
   );
 
   return (
-    <div>
+    // Sai da largura máxima do layout para as 6 etapas caberem lado a lado, e
+    // no desktop ocupa só o que sobra da tela abaixo dos dois cabeçalhos
+    // (menu do site + "Sistema de Recrutamento", ~11.5rem). Margem em vez de
+    // transform: transform prenderia os modais `fixed` aqui dentro.
+    <div className="-my-6 mx-[calc(50%-50vw+1.5rem)] flex flex-col lg:h-[calc(100dvh-12.75rem)] lg:min-h-96">
       <Link
         href={`/vagas-admin/${job.id}`}
-        className="inline-flex items-center gap-1.5 text-body-sm text-fg-muted hover:text-fg"
+        className="inline-flex items-center gap-1.5 self-start text-body-sm text-fg-muted hover:text-fg"
       >
         <ArrowLeft className="h-3.5 w-3.5" /> {job.title}
       </Link>
 
-      <div className="mt-3 flex items-center justify-between">
-        <h1 className="font-display text-display-md font-semibold text-fg">Pipeline</h1>
-        <div className="flex items-center gap-4">
+      <div className="mt-1 flex flex-wrap items-center justify-between gap-x-6 gap-y-1">
+        <h1 className="font-display text-heading-lg font-semibold text-fg">Pipeline</h1>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <p className="text-body-sm text-fg-muted">
             {kanbanApplications.length} candidatura{kanbanApplications.length === 1 ? "" : "s"}
           </p>
@@ -191,7 +195,7 @@ export default async function VagaPipelinePage({
           </Link>
         </div>
       </div>
-      <p className="mt-1 text-body-sm text-fg-muted">
+      <p className="text-caption text-fg-muted">
         Clique num card pra ver a análise completa. Selecione vários pra mover em bloco.
       </p>
       {!compensation?.salary_max && (
@@ -205,7 +209,7 @@ export default async function VagaPipelinePage({
       )}
 
       {kanbanApplications.length > 0 ? (
-        <div className="mt-6">
+        <div className="mt-3 h-[calc(100dvh-6rem)] lg:h-auto lg:min-h-0 lg:flex-1">
           <KanbanBoard
             jobId={job.id}
             applications={kanbanApplications}

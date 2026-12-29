@@ -170,6 +170,8 @@ export interface JobPanel {
     applicationsPerFinalist: number | null;
     daysOpen: number;
     daysToFirstFinalist: number | null;
+    /** Da primeira candidatura até o último finalista enviado. */
+    daysToLastFinalist: number | null;
   };
   funnel: FunnelRow[];
   losses: FunnelLoss[];
@@ -200,6 +202,12 @@ export interface JobPanel {
     } | null;
     /** "Se o teto for X, alcança Y% da base" para o teto atual, +10% e o sugerido. */
     ceilingOptions: CeilingOption[];
+    /**
+     * Cenário para o painel do cliente: o menor teto, a partir do sugerido,
+     * que alcança pelo menos MIN_GROUP pessoas a mais que o atual. Quem fica
+     * de fora, se for 1 ou 2, a tela mostra como "menos de 3".
+     */
+    clientScenario: CeilingOption | null;
   };
   reasons: ReasonRow[];
   reasonGroups: ReasonRow[];
@@ -215,6 +223,12 @@ export const SUGGESTED_CEILING_TARGET = 70;
 const MIN_QUALIFIED_SAMPLE = 5;
 /** A partir daqui o teto sugerido já é base para conversar com o cliente. */
 export const RELIABLE_SAMPLE = 8;
+/**
+ * Menor grupo que o painel do cliente mostra com número. Abaixo disso vira
+ * "menos de 3" ou entra em "outros", para que ninguém seja identificado em
+ * vagas pequenas (sugestão do André, 29/12).
+ */
+export const MIN_GROUP = 3;
 
 /** Percentil pelo método do posto mais próximo (valor que alcança p% da base). */
 export function percentile(values: number[], p: number): number | null {
@@ -378,6 +392,15 @@ export function computeJobPanel(
     .filter((e) => FUNNEL_ORDER[e.toStatus] === 4)
     .map((e) => e.changedAt)
     .sort()[0];
+  // Quando o último finalista chegou: para cada finalista, a primeira vez que
+  // entrou na etapa; depois, a mais recente entre elas.
+  const finalistEntry = new Map<string, string>();
+  for (const e of events) {
+    if (FUNNEL_ORDER[e.toStatus] !== 4) continue;
+    const prev = finalistEntry.get(e.applicationId);
+    if (!prev || e.changedAt < prev) finalistEntry.set(e.applicationId, e.changedAt);
+  }
+  const lastFinalistAt = [...finalistEntry.values()].sort().at(-1);
 
   // Canais
   const channelMap = new Map<string, ChannelRow>();
@@ -545,6 +568,32 @@ export function computeJobPanel(
     ceilingOptions.sort((a, b) => a.value - b.value);
   }
 
+  let clientScenario: CeilingOption | null = null;
+  const currentOption = ceilingOptions.find((o) => o.kind === "atual");
+  const suggestedOption = ceilingOptions.find((o) => o.kind === "sugerido");
+  if (currentOption && suggestedOption && suggestedOption.value > currentOption.value) {
+    const sorted = [...basisValues].sort((a, b) => a - b);
+    const candidates = [
+      suggestedOption.value,
+      ...sorted
+        .filter((v) => v > suggestedOption.value)
+        .map((v) => Math.ceil(v / 100) * 100),
+    ];
+    for (const value of candidates) {
+      const reachedCount = sorted.filter((v) => v <= value).length;
+      if (reachedCount - currentOption.reached >= MIN_GROUP) {
+        clientScenario = {
+          kind: "sugerido",
+          value,
+          reached: reachedCount,
+          sample: sorted.length,
+          pct: pct(reachedCount, sorted.length) as number,
+        };
+        break;
+      }
+    }
+  }
+
   const interviewedExpected = withExpected
     .filter((a) => (maxStage.get(a.id) ?? 1) >= 3)
     .map((a) => effective(a) as number);
@@ -563,6 +612,9 @@ export function computeJobPanel(
       daysOpen: daysBetween(processStart, now),
       daysToFirstFinalist: firstFinalistAt
         ? daysBetween(processStart, firstFinalistAt)
+        : null,
+      daysToLastFinalist: lastFinalistAt
+        ? daysBetween(processStart, lastFinalistAt)
         : null,
     },
     funnel,
@@ -595,6 +647,7 @@ export function computeJobPanel(
         acima_10: fits.filter((f) => f === "acima_10").length,
       },
       ceilingOptions,
+      clientScenario,
       market: marketBand(expectedValues, job.salaryMin, job.salaryMax),
     },
     reasons,

@@ -13,7 +13,7 @@ export function ClientPanelLink({ jobId, url }: { jobId: string; url: string | n
     <div className="rounded-xl border border-accent-500/40 bg-accent-500/5 p-6">
       <h2 className="font-display text-heading-sm font-semibold text-fg">Link para o cliente</h2>
       <p className="mt-1 text-body-sm text-fg-muted">
-        O cliente abre sem login e vê só números: funil, total por canal, mercado x oferta sem nomes e motivos
+        O cliente abre sem login e vê só números: funil, total por canal, o que os candidatos pedem comparado com a faixa da vaga e motivos
         agrupados. Nenhum nome, contato ou currículo aparece.
       </p>
       {url ? (

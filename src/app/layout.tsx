@@ -50,7 +50,11 @@ export default async function RootLayout({
 }>) {
   // Setado pelo proxy.ts a cada request — precisa bater com o nonce que vai
   // na CSP, senão o browser bloqueia este script também.
-  const nonce = (await headers()).get("x-nonce") ?? undefined;
+  const requestHeaders = await headers();
+  const nonce = requestHeaders.get("x-nonce") ?? undefined;
+  // Painel da vaga do cliente: página focada, sem rodapé institucional nem o
+  // WhatsApp flutuante (o botão "Falar com a Ryze" fica no topo).
+  const clientPanel = (requestHeaders.get("x-pathname") ?? "").startsWith("/painel-vaga/");
 
   return (
     <html
@@ -69,8 +73,8 @@ export default async function RootLayout({
       <body className="min-h-full flex flex-col bg-bg text-fg">
         <Navbar />
         <main className="flex-1">{children}</main>
-        <Footer />
-        <WhatsappButton />
+        {!clientPanel && <Footer />}
+        {!clientPanel && <WhatsappButton />}
       </body>
     </html>
   );

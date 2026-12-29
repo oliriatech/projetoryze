@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
-import { transcriptToText, verifyFathomSignature, type FathomMeeting } from "@/lib/fathom/client";
+import { otherSpeakers, titleFromSpeakers, transcriptToText, verifyFathomSignature, type FathomMeeting } from "@/lib/fathom/client";
 
 // node:crypto (HMAC) não está disponível no Edge runtime.
 export const runtime = "nodejs";
@@ -12,10 +12,12 @@ const INTERVIEW_STAGES = new Set(["contato", "entrevista_ryze", "finalista_envia
  * Webhook "new meeting content ready" do Fathom (0033).
  *
  * 1. Confere a assinatura. Sem FATHOM_WEBHOOK_SECRET, recusa tudo.
- * 2. Ignora reunião sem nenhum convidado além de quem gravou (reunião interna).
+ * 2. Reunião sem convidado na agenda (Meet aberto na hora, com o link mandado
+ *    por WhatsApp) não tem e-mail para comparar: entra como "pendente", com o
+ *    nome de quem falou no título. Só é ignorada se ninguém mais falou.
  * 3. Procura candidatura com o e-mail de algum convidado. Achou: guarda
  *    resumo e transcrição ligados a ela. Não achou: guarda só título, data,
- *    e-mails e link, como "pendente", sem o conteúdo da conversa.
+ *    e-mails, nomes e link, como "pendente", sem o conteúdo da conversa.
  *
  * Sempre responde 200 depois de validar a assinatura, mesmo quando decide não
  * guardar nada, para o Fathom não ficar reenviando.
@@ -59,8 +61,9 @@ export async function POST(request: Request) {
         .filter((e): e is string => !!e && e !== recorder)
     )
   );
-  if (inviteeEmails.length === 0) {
-    return NextResponse.json({ ok: true, skipped: "internal meeting" });
+  const speakers = otherSpeakers(meeting);
+  if (inviteeEmails.length === 0 && speakers.length === 0 && meeting.transcript?.length) {
+    return NextResponse.json({ ok: true, skipped: "no other participant" });
   }
 
   const supabase = getSupabaseAdminClient();
@@ -68,18 +71,24 @@ export async function POST(request: Request) {
   // Comparação sem diferenciar maiúsculas. Os e-mails já vêm sem espaços; o
   // `_` (curinga do ilike) é escapado para não casar e-mail diferente.
   const filter = inviteeEmails.map((e) => `email.ilike.${e.replace(/([%_\\])/g, "\\$1")}`).join(",");
-  const { data: candidates } = await supabase
-    .from("ats_applications")
-    .select("id, pipeline_status, created_at")
-    .or(filter)
-    .order("created_at", { ascending: false });
+  const { data: candidates } = inviteeEmails.length
+    ? await supabase
+        .from("ats_applications")
+        .select("id, pipeline_status, created_at")
+        .or(filter)
+        .order("created_at", { ascending: false })
+    : { data: null };
 
   const match =
     (candidates ?? []).find((c) => INTERVIEW_STAGES.has(c.pipeline_status)) ?? (candidates ?? [])[0] ?? null;
 
   const base = {
     recording_id: meeting.recording_id,
-    title: meeting.meeting_title || meeting.title || null,
+    title:
+      meeting.meeting_title ||
+      (inviteeEmails.length === 0 ? titleFromSpeakers(speakers) : null) ||
+      meeting.title ||
+      null,
     share_url: meeting.share_url ?? meeting.url ?? null,
     recording_start_time: meeting.recording_start_time ?? null,
     recorded_by_email: recorder,

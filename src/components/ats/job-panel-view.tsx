@@ -1,5 +1,5 @@
 import { formatMoney } from "@/lib/ats/compensation";
-import type { FunnelLoss, JobPanel } from "@/lib/ats/panel";
+import { MIN_GROUP, type FunnelLoss, type JobPanel } from "@/lib/ats/panel";
 import type { RejectionGroup } from "@/lib/ats/pipeline";
 import {
   Briefcase,
@@ -8,6 +8,7 @@ import {
   FileText,
   Filter,
   Gift,
+  HelpCircle,
   Lightbulb,
   MapPin,
   Phone,
@@ -63,7 +64,7 @@ export function JobPanelView({
             <Applicants panel={panel} internal={internal} />
             <FunnelStep panel={panel} internal={internal} />
             <ExitsStep panel={panel} internal={internal} />
-            <SalaryStep panel={panel} />
+            <SalaryStep panel={panel} internal={internal} />
             {panel.phase === "finalistas" ? (
               <DeliveryStep panel={panel} internal={internal} />
             ) : (
@@ -71,6 +72,7 @@ export function JobPanelView({
             )}
           </>
         )}
+        {!internal && <Glossary panel={panel} />}
       </div>
     </div>
   );
@@ -86,6 +88,34 @@ function money(value: number | null): string {
 
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
+}
+
+/** Grupo pequeno demais para mostrar com número ao cliente (1 ou 2 pessoas). */
+function isSmall(n: number): boolean {
+  return n > 0 && n < MIN_GROUP;
+}
+
+/** Número para o cliente: abaixo de 3 pessoas vira "menos de 3". */
+function safe(n: number, internal: boolean): string {
+  return !internal && isSmall(n) ? `menos de ${MIN_GROUP}` : String(n);
+}
+
+/**
+ * "alcança 8 dos 13 candidatos com perfil". Para o cliente, nem quem é
+ * alcançado nem quem fica de fora pode ser um grupo de 1 ou 2 pessoas.
+ */
+function reachText(
+  reached: number,
+  sample: number,
+  baseLabel: string,
+  internal: boolean,
+): string {
+  const left = sample - reached;
+  if (!internal && isSmall(reached))
+    return `alcança menos de ${MIN_GROUP} dos ${sample} ${baseLabel}`;
+  if (!internal && isSmall(left))
+    return `alcança quase todos os ${sample} ${baseLabel} (ficam de fora menos de ${MIN_GROUP})`;
+  return `alcança ${reached} dos ${sample} ${baseLabel}`;
 }
 
 const STEP_ICON: Record<number, LucideIcon> = {
@@ -167,9 +197,9 @@ const PHASE_LABEL = {
 } as const;
 
 const POSITION_SENTENCE = {
-  dentro: "Sua faixa salarial está dentro do mercado.",
-  abaixo: "Sua faixa salarial está abaixo do mercado.",
-  acima: "Sua faixa salarial está acima do mercado.",
+  dentro: "Sua faixa salarial está dentro do que os candidatos desta vaga pedem.",
+  abaixo: "Sua faixa salarial está abaixo do que os candidatos desta vaga pedem.",
+  acima: "Sua faixa salarial está acima do que os candidatos desta vaga pedem.",
 } as const;
 
 function Hero({
@@ -184,7 +214,8 @@ function Hero({
   updatedAt?: string;
 }) {
   const { job, totals, funnel, phase, salary } = panel;
-  const days = totals.daysToFirstFinalist ?? totals.daysOpen;
+  const days =
+    totals.daysToLastFinalist ?? totals.daysToFirstFinalist ?? totals.daysOpen;
   const position = salary.market?.position ?? null;
   // Na busca, se há teto sugerido acima do atual, o topo fala do alcance da
   // faixa (e não "dentro do mercado"), para não contradizer a recomendação.
@@ -195,12 +226,21 @@ function Hero({
     current &&
     suggested &&
     suggested.value > current.value
-      ? `Sua faixa alcança ${current.reached} dos ${current.sample} ${
+      ? `Sua faixa ${reachText(
+          current.reached,
+          current.sample,
           salary.suggestedCeiling?.basis === "todos"
             ? "candidatos"
-            : "candidatos com perfil"
-        }.`
+            : "candidatos com perfil",
+          internal,
+        )}.`
       : null;
+  const daysNote =
+    totals.applications === 0 || phase === "encerrada"
+      ? null
+      : phase === "finalistas"
+        ? "Dias contados da primeira candidatura até o último finalista enviado."
+        : "Dias contados desde a primeira candidatura.";
   const tail =
     totals.applications === 0
       ? ""
@@ -286,6 +326,9 @@ function Hero({
       <h2 className="mt-2 max-w-3xl font-display text-heading-lg font-semibold leading-tight sm:text-display-md">
         {headline} {tail}
       </h2>
+      {daysNote && (
+        <p className="mt-2 text-caption text-[#ada396]">{daysNote}</p>
+      )}
       {meta.length > 0 && (
         <ul className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-body-sm text-[#c9c1b3]">
           {meta.map((m) => (
@@ -327,7 +370,10 @@ function Applicants({
   panel: JobPanel;
   internal: boolean;
 }) {
-  const { channels, totals } = panel;
+  const { totals } = panel;
+  // Para o cliente, canais com 1 ou 2 candidaturas entram juntos em "Outros
+  // canais", para ninguém ser reconhecido pelo canal (uma indicação, por ex.).
+  const channels = internal ? panel.channels : foldSmallChannels(panel.channels);
   const top = channels[0];
   const topFinalists = Math.max(0, ...channels.map((c) => c.finalists));
   const leaders = channels.filter(
@@ -395,6 +441,20 @@ function Applicants({
   );
 }
 
+function foldSmallChannels(rows: JobPanel["channels"]): JobPanel["channels"] {
+  const kept = rows.filter((c) => !isSmall(c.total));
+  const folded = rows.filter((c) => isSmall(c.total));
+  if (folded.length === 0) return rows;
+  const other = {
+    source: "outros",
+    label: "Outros canais",
+    total: folded.reduce((s, c) => s + c.total, 0),
+    advanced: folded.reduce((s, c) => s + c.advanced, 0),
+    finalists: folded.reduce((s, c) => s + c.finalists, 0),
+  };
+  return [...kept, other];
+}
+
 /* ------------------------------------------------------------------ */
 /* 2. Até onde chegaram                                                */
 /* ------------------------------------------------------------------ */
@@ -452,27 +512,14 @@ function FunnelStep({
 
   return (
     <Step n={2} title="Até onde chegaram" lead={lead}>
-      <ol className="flex flex-col gap-1">
+      <ol className="flex flex-col gap-3">
         {funnel.map((f, i) => {
-          const lossBefore = i > 0 ? losses[i - 1] : null;
-          const isWorst =
-            lossBefore && worst && lossBefore.stage === worst.stage;
+          // Cada linha mostra o que aconteceu NAQUELA etapa: quantos saíram
+          // nela e quantos ainda estão nela (não confundir com a próxima).
+          const here = losses[i];
+          const isWorst = here && worst && here.stage === worst.stage;
           return (
             <li key={f.label}>
-              {lossBefore && lossBefore.lost > 0 && (
-                <p className="py-1 pl-[9rem] text-caption tabular-nums text-fg-muted sm:pl-[11rem]">
-                  {lossBefore.rejected > 0 && (
-                    <span
-                      className={cn(isWorst && "font-semibold text-accent-500")}
-                    >
-                      {lossBefore.rejected}{" "}
-                      {lossBefore.rejected === 1 ? "saiu" : "saíram"}
-                    </span>
-                  )}
-                  {lossBefore.rejected > 0 && lossBefore.active > 0 && " · "}
-                  {lossBefore.active > 0 && `${lossBefore.active} em andamento`}
-                </p>
-              )}
               <div className="grid grid-cols-[8rem_1fr] items-center gap-4 sm:grid-cols-[10rem_1fr]">
                 <span className="text-right text-body-sm text-fg">
                   {f.label}
@@ -489,6 +536,21 @@ function FunnelStep({
                   </span>
                 </div>
               </div>
+              {here && here.lost > 0 && (
+                <p className="pl-[9rem] pt-1 text-caption tabular-nums text-fg-muted sm:pl-[11rem]">
+                  {here.rejected > 0 && (
+                    <span
+                      className={cn(isWorst && "font-semibold text-accent-500")}
+                    >
+                      {here.rejected}{" "}
+                      {here.rejected === 1 ? "saiu" : "saíram"} nesta etapa
+                    </span>
+                  )}
+                  {here.rejected > 0 && here.active > 0 && " · "}
+                  {here.active > 0 &&
+                    `${here.active} ${here.active === 1 ? "ainda está" : "ainda estão"} nela`}
+                </p>
+              )}
             </li>
           );
         })}
@@ -538,7 +600,15 @@ function ExitsStep({
   const rows = losses.filter((l) => l.lost > 0);
   if (rows.length === 0) return null;
   const max = Math.max(1, ...rows.map((r) => r.lost));
-  const mainGroups = reasonGroups.filter((g) => g.count > 0).slice(0, 2);
+  // Cliente: motivo só aparece com nome quando soma 3 pessoas ou mais; o
+  // resto vira "outros motivos". Por etapa ele vê só quantos saíram, sem o
+  // motivo, para não dar para cruzar etapa e motivo e chegar a uma pessoa.
+  const visibleGroups = reasonGroups.filter(
+    (g) => g.count > 0 && (internal || !isSmall(g.count)),
+  );
+  const otherCount =
+    rejected - visibleGroups.reduce((sum, g) => sum + g.count, 0);
+  const mainGroups = visibleGroups.slice(0, 2);
 
   const lead =
     rejected === 0 ? (
@@ -573,15 +643,19 @@ function ExitsStep({
           const market = l.reasons
             .filter((r) => r.group === "mercado")
             .reduce((s, r) => s + r.count, 0);
-          const otherRejected = l.rejected - market;
+          const marketShown = internal ? market : 0;
+          const otherRejected = l.rejected - marketShown;
           const details = internal
             ? l.reasons.map((r) => `${r.label} (${r.count})`)
-            : groupReasons(l.reasons).map((g) => `${g.label} (${g.count})`);
+            : [];
           const head =
             l.rejected > 0
-              ? `${l.rejected} ${l.rejected === 1 ? "saiu" : "saíram"}`
+              ? `${l.rejected} ${l.rejected === 1 ? "saiu" : "saíram"} nesta etapa`
               : null;
-          if (l.active > 0) details.push(`${l.active} em andamento`);
+          if (l.active > 0)
+            details.push(
+              `${l.active} ${l.active === 1 ? "ainda está" : "ainda estão"} nela`,
+            );
           return (
             <li
               key={l.stage}
@@ -595,10 +669,10 @@ function ExitsStep({
                   className="flex h-2 gap-0.5"
                   style={{ width: `${(l.lost / max) * 85}%` }}
                 >
-                  {market > 0 && (
+                  {marketShown > 0 && (
                     <div
                       className="h-2 rounded-full bg-accent-500"
-                      style={{ flex: market }}
+                      style={{ flex: marketShown }}
                     />
                   )}
                   {otherRejected > 0 && (
@@ -628,32 +702,44 @@ function ExitsStep({
           );
         })}
       </ul>
-      <div className="mt-5 flex flex-wrap gap-5 text-caption text-fg-muted">
-        <Swatch className="bg-accent-500" text="Condições da vaga" />
-        <Swatch
-          className="bg-neutral-400 dark:bg-neutral-500"
-          text="Outros motivos"
-        />
-        <Swatch className="bg-bg-surface-2" text="Em andamento" />
-      </div>
+      {internal ? (
+        <div className="mt-5 flex flex-wrap gap-5 text-caption text-fg-muted">
+          <Swatch className="bg-accent-500" text="Condições da vaga" />
+          <Swatch
+            className="bg-neutral-400 dark:bg-neutral-500"
+            text="Outros motivos"
+          />
+          <Swatch className="bg-bg-surface-2" text="Ainda na etapa" />
+        </div>
+      ) : (
+        <>
+          {rejected > 0 && (
+            <p className="mt-5 text-body-sm text-fg">
+              <span className="text-fg-muted">Motivos no processo todo: </span>
+              {[
+                ...visibleGroups.map(
+                  (g) =>
+                    `${capitalize(GROUP_SHORT[g.key as RejectionGroup] ?? g.label)} (${g.count})`,
+                ),
+                ...(otherCount > 0 ? [`Outros motivos (${otherCount})`] : []),
+              ].join(" · ")}
+            </p>
+          )}
+          <div className="mt-4 flex flex-wrap gap-5 text-caption text-fg-muted">
+            <Swatch
+              className="bg-neutral-400 dark:bg-neutral-500"
+              text="Saíram"
+            />
+            <Swatch className="bg-bg-surface-2" text="Ainda na etapa" />
+          </div>
+        </>
+      )}
     </Step>
   );
 }
 
-function groupReasons(
-  reasons: FunnelLoss["reasons"],
-): { label: string; count: number }[] {
-  const map = new Map<string, number>();
-  for (const r of reasons) {
-    const label = r.group ? GROUP_SHORT[r.group] : "sem motivo";
-    map.set(label, (map.get(label) ?? 0) + r.count);
-  }
-  return [...map.entries()]
-    .map(([label, count]) => ({
-      label: label.charAt(0).toUpperCase() + label.slice(1),
-      count,
-    }))
-    .sort((a, b) => b.count - a.count);
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function Swatch({ className, text }: { className: string; text: string }) {
@@ -705,6 +791,33 @@ function salaryBuckets(values: number[], ceiling: number | null): Bucket[] {
   return out;
 }
 
+/**
+ * Para o cliente: junta faixas vizinhas do mesmo lado do teto até cada uma
+ * ter 0 ou pelo menos 3 pessoas. Se um lado inteiro tem só 1 ou 2, devolve
+ * null e o gráfico não é mostrado (o número sairia por subtração).
+ */
+function safeBuckets(buckets: Bucket[]): Bucket[] | null {
+  const out: Bucket[] = [];
+  for (const side of [false, true]) {
+    const list = buckets.filter((b) => b.above === side).map((b) => ({ ...b }));
+    const total = list.reduce((sum, b) => sum + b.count, 0);
+    if (isSmall(total)) return null;
+    let i = list.findIndex((b) => isSmall(b.count));
+    while (i !== -1) {
+      const left = i > 0 ? list[i - 1] : null;
+      const right = i < list.length - 1 ? list[i + 1] : null;
+      const j =
+        left && (!right || left.count <= right.count) ? i - 1 : i + 1;
+      const [a, b] = j < i ? [list[j], list[i]] : [list[i], list[j]];
+      const merged = { lo: a.lo, hi: b.hi, count: a.count + b.count, above: side };
+      list.splice(Math.min(i, j), 2, merged);
+      i = list.findIndex((x) => isSmall(x.count));
+    }
+    out.push(...list);
+  }
+  return out;
+}
+
 function thousands(v: number): string {
   return (v / 1000).toLocaleString("pt-BR", {
     minimumFractionDigits: 1,
@@ -712,7 +825,13 @@ function thousands(v: number): string {
   });
 }
 
-function SalaryStep({ panel }: { panel: JobPanel }) {
+function SalaryStep({
+  panel,
+  internal,
+}: {
+  panel: JobPanel;
+  internal: boolean;
+}) {
   const { salary, job, losses } = panel;
   if (salary.informed === 0) {
     return (
@@ -725,7 +844,8 @@ function SalaryStep({ panel }: { panel: JobPanel }) {
   }
   const ceiling = job.salaryMax;
   const values = salary.points.map((p) => p.value);
-  const buckets = salaryBuckets(values, ceiling);
+  const rawBuckets = salaryBuckets(values, ceiling);
+  const buckets = internal ? rawBuckets : (safeBuckets(rawBuckets) ?? []);
   const peak = Math.max(1, ...buckets.map((b) => b.count));
   const above = ceiling !== null ? values.filter((v) => v > ceiling).length : 0;
   const nearAbove = salary.fitCounts.ate_10;
@@ -746,11 +866,14 @@ function SalaryStep({ panel }: { panel: JobPanel }) {
       <>
         Dos {salary.informed} que informaram pretensão,{" "}
         <Hi>
-          {above} pedem mais que {money(ceiling)}
+          {safe(above, internal)} {above === 1 && internal ? "pede" : "pedem"}{" "}
+          mais que {money(ceiling)}
         </Hi>
         , o teto da vaga.
         {salaryRejections > 0 &&
-          ` ${plural(salaryRejections, "foi descartado", "foram descartados")} por isso.`}
+          (!internal && isSmall(salaryRejections)
+            ? ` Menos de ${MIN_GROUP} foram descartados por isso.`
+            : ` ${plural(salaryRejections, "foi descartado", "foram descartados")} por isso.`)}
       </>
     );
 
@@ -758,7 +881,9 @@ function SalaryStep({ panel }: { panel: JobPanel }) {
     <Step
       n={4}
       title={
-        panel.phase === "buscando" ? "O salário pesou?" : "O que o mercado pede"
+        panel.phase === "buscando"
+          ? "O salário pesou?"
+          : "O que os candidatos pedem"
       }
       lead={lead}
     >
@@ -785,6 +910,13 @@ function SalaryStep({ panel }: { panel: JobPanel }) {
           />
         </div>
       )}
+      {buckets.length === 0 ? (
+        <p className="text-body-sm text-fg-muted">
+          O gráfico por faixa de salário aparece quando cada grupo tiver pelo
+          menos {MIN_GROUP} pessoas, para ninguém ser identificado.
+        </p>
+      ) : (
+      <>
       <p className="mb-3 text-body-sm font-medium text-fg">
         Quantos pedem cada faixa de salário
       </p>
@@ -836,6 +968,8 @@ function SalaryStep({ panel }: { panel: JobPanel }) {
           <Swatch className="bg-accent-500" text="Acima do teto" />
         </div>
       )}
+      </>
+      )}
       <More label="Como lemos esses números">
         <ul className="list-disc space-y-1 pl-5">
           <li>
@@ -843,7 +977,7 @@ function SalaryStep({ panel }: { panel: JobPanel }) {
             abordagem, vale a confirmada. {salary.informed} de{" "}
             {panel.totals.applications} candidaturas informaram.
           </li>
-          {nearAbove > 0 && ceiling !== null && (
+          {internal && nearAbove > 0 && ceiling !== null && (
             <li>
               {plural(nearAbove, "pessoa pede", "pessoas pedem")} até 10% acima
               do teto (até {money(Math.round(ceiling * 1.1))}), margem que
@@ -901,7 +1035,12 @@ function RecommendationStep({
   const { salary, job } = panel;
   const sc = salary.suggestedCeiling;
   const current = salary.ceilingOptions.find((o) => o.kind === "atual");
-  const suggested = salary.ceilingOptions.find((o) => o.kind === "sugerido");
+  // Cliente vê um cenário neutro, não uma recomendação: cobramos sobre o
+  // salário, então "suba o teto" pareceria interesse nosso (André, 29/12).
+  // O cenário do cliente sempre mexe com grupos de 3 pessoas ou mais.
+  const suggested = internal
+    ? salary.ceilingOptions.find((o) => o.kind === "sugerido")
+    : (salary.clientScenario ?? undefined);
   const baseLabel =
     sc?.basis === "todos" ? "candidatos" : "candidatos com perfil para a vaga";
   const closed = panel.phase === "encerrada";
@@ -912,7 +1051,26 @@ function RecommendationStep({
   );
 
   let lead: React.ReactNode;
-  if (job.salaryMax === null)
+  if (!internal) {
+    if (job.salaryMax === null || !sc || !current)
+      lead =
+        "Ainda há poucas pretensões para comparar faixas salariais. Este quadro aparece com mais candidatos.";
+    else if (!suggested)
+      lead = `Com o teto atual de ${money(current.value)}, a vaga ${reachText(current.reached, current.sample, baseLabel, false)}.`;
+    else
+      lead = (
+        <>
+          Com o teto atual de {money(current.value)}, a vaga{" "}
+          {reachText(current.reached, current.sample, baseLabel, false)}. Com{" "}
+          {money(suggested.value)}, {closed ? "teria alcançado" : "alcançaria"}{" "}
+          {isSmall(suggested.sample - suggested.reached)
+            ? `quase todos (ficam de fora menos de ${MIN_GROUP})`
+            : suggested.reached}
+          . A decisão sobre a faixa é sua: os números servem
+          só para comparar.
+        </>
+      );
+  } else if (job.salaryMax === null)
     lead = "Com a faixa da vaga cadastrada, recomendamos um teto aqui.";
   else if (!sc || !current)
     lead =
@@ -948,7 +1106,11 @@ function RecommendationStep({
     <Step
       n={5}
       title={
-        closed ? "O que levar para a próxima vaga" : "Vale ajustar a vaga?"
+        !internal
+          ? "Cenários de faixa salarial"
+          : closed
+            ? "O que levar para a próxima vaga"
+            : "Vale ajustar a vaga?"
       }
       lead={lead}
     >
@@ -972,28 +1134,42 @@ function RecommendationStep({
               <p className="text-body font-semibold tabular-nums text-fg">
                 {money(current.value)}{" "}
                 <span className="font-normal text-fg-muted">
-                  · {current.reached} de {current.sample}
+                  · {internal || (!isSmall(current.reached) && !isSmall(current.sample - current.reached))
+                    ? `${current.reached} de ${current.sample}`
+                    : `de ${current.sample}`}
                 </span>
               </p>
             </div>
-            <Dots total={current.sample} filled={current.reached} />
+            {(internal ||
+              (!isSmall(current.reached) &&
+                !isSmall(current.sample - current.reached))) && (
+              <Dots total={current.sample} filled={current.reached} />
+            )}
           </div>
           {suggested && suggested.value > current.value && (
             <div className="grid gap-2 sm:grid-cols-[12rem_1fr] sm:items-center">
               <div>
-                <p className="text-body-sm text-fg-muted">Teto sugerido</p>
+                <p className="text-body-sm text-fg-muted">
+                  {internal ? "Teto sugerido" : "Outro cenário"}
+                </p>
                 <p className="text-body font-semibold tabular-nums text-fg">
                   {money(suggested.value)}{" "}
                   <span className="font-normal text-fg-muted">
-                    · {suggested.reached} de {suggested.sample}
+                    ·{" "}
+                    {internal || !isSmall(suggested.sample - suggested.reached)
+                      ? `${suggested.reached} de ${suggested.sample}`
+                      : `quase todos os ${suggested.sample}`}
                   </span>
                 </p>
               </div>
-              <Dots
-                total={suggested.sample}
-                filled={current.reached}
-                extra={suggested.reached - current.reached}
-              />
+              {(internal ||
+                !isSmall(suggested.sample - suggested.reached)) && (
+                <Dots
+                  total={suggested.sample}
+                  filled={current.reached}
+                  extra={suggested.reached - current.reached}
+                />
+              )}
             </div>
           )}
         </div>
@@ -1008,8 +1184,9 @@ function RecommendationStep({
                 : "Contamos quem passou da triagem e não foi descartado por perfil."}
             </li>
             <li>
-              O teto sugerido é o menor valor pedido que alcança pelo menos{" "}
-              {sc.target}% deles.
+              {internal
+                ? `O teto sugerido é o menor valor pedido que alcança pelo menos ${sc.target}% deles.`
+                : `O outro cenário é um valor pedido pelos candidatos que alcança pelo menos ${MIN_GROUP} pessoas a mais que o teto atual. Grupos com menos de ${MIN_GROUP} pessoas não aparecem, para ninguém ser identificado.`}
             </li>
           </ul>
         </More>
@@ -1108,7 +1285,7 @@ function DeliveryStep({
       </ol>
       {values.length > 0 && (
         <p className="mt-8 text-body text-fg">
-          Mercado encontrado: pretensões de {money(Math.min(...values))} a{" "}
+          Pretensões encontradas: de {money(Math.min(...values))} a{" "}
           {money(Math.max(...values))}. Metade pede até{" "}
           {money(salary.medianExpected)}.
         </p>
@@ -1150,9 +1327,9 @@ function TetoHint({ panel }: { panel: JobPanel }) {
 /* ------------------------------------------------------------------ */
 
 const POSITION_TEXT = {
-  dentro: "Dentro do mercado",
-  abaixo: "Abaixo do mercado",
-  acima: "Acima do mercado",
+  dentro: "Dentro do que os candidatos pedem",
+  abaixo: "Abaixo do que os candidatos pedem",
+  acima: "Acima do que os candidatos pedem",
 } as const;
 
 /**
@@ -1185,7 +1362,7 @@ function ClientSummary({ panel }: { panel: JobPanel }) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="flex items-center gap-2 font-display text-body font-semibold text-fg">
               <Wallet className="h-5 w-5 text-accent-500" aria-hidden="true" />O
-              mercado e a sua vaga
+              que os candidatos pedem e a sua vaga
             </h2>
             {m?.position && <PositionBadge position={m.position} />}
           </div>
@@ -1206,14 +1383,15 @@ function ClientSummary({ panel }: { panel: JobPanel }) {
                 max={job.salaryMax}
               />
               <p className="mt-3 text-caption text-fg-muted">
-                Mercado = pretensões dos {m.sample} candidatos desta vaga (a
-                metade do meio). A vaga fica dentro do mercado quando o valor do
-                meio está entre o piso e o teto dela.
+                A faixa cinza junta as pretensões dos {m.sample} candidatos
+                desta vaga, sem os valores mais baixos e mais altos (a metade do
+                meio). Não é uma pesquisa salarial do mercado todo. A vaga fica
+                dentro quando o valor do meio está entre o piso e o teto dela.
               </p>
             </>
           ) : (
             <p className="mt-2 text-body-sm text-fg-muted">
-              Ainda não há pretensões suficientes para descrever o mercado.
+              Ainda não há pretensões suficientes para comparar com a vaga.
             </p>
           )}
         </section>
@@ -1282,10 +1460,69 @@ function ClientSummary({ panel }: { panel: JobPanel }) {
           <Applicants panel={panel} internal={false} />
           <FunnelStep panel={panel} internal={false} />
           <ExitsStep panel={panel} internal={false} />
-          <SalaryStep panel={panel} />
+          <SalaryStep panel={panel} internal={false} />
         </div>
       </details>
     </>
+  );
+}
+
+/** Termos do painel em linguagem simples, para o cliente ler sozinho. */
+function Glossary({ panel }: { panel: JobPanel }) {
+  const terms: [string, string][] = [
+    [
+      "Funil",
+      "As etapas do processo, da candidatura ao finalista. Em cada etapa fica menos gente.",
+    ],
+    [
+      "Pretensão",
+      "O salário mensal bruto que o candidato pede. Quando ele confirmou o valor na conversa com a Ryze, vale o confirmado.",
+    ],
+    ["Teto", "O maior salário da faixa que a vaga oferece."],
+    [
+      "Candidatos com perfil",
+      "Quem passou da análise do currículo e não foi descartado por falta de experiência ou de requisitos técnicos.",
+    ],
+    [
+      "O que os candidatos pedem",
+      "A metade do meio das pretensões dos candidatos desta vaga: tira os valores mais baixos e os mais altos. Não é uma pesquisa do mercado todo.",
+    ],
+    [
+      "Busca ativa",
+      "Pessoas que a Ryze procurou e convidou, por exemplo no LinkedIn, em vez de esperar a candidatura.",
+    ],
+    [
+      "Dias",
+      panel.phase === "buscando"
+        ? "Contados desde a primeira candidatura."
+        : "Contados da primeira candidatura até o último finalista enviado.",
+    ],
+    [
+      "Menos de 3",
+      "Grupos com 1 ou 2 pessoas não aparecem com número, para ninguém ser identificado.",
+    ],
+  ];
+  return (
+    <details className={cn(CARD, "group py-4 sm:py-4")}>
+      <summary className="flex cursor-pointer list-none items-center justify-between text-body-sm text-fg-muted">
+        <span className="flex items-center gap-2">
+          <HelpCircle className="h-4 w-4" aria-hidden="true" />
+          Como ler este painel
+        </span>
+        <ChevronDown
+          className="h-4 w-4 transition-transform group-open:rotate-180"
+          aria-hidden="true"
+        />
+      </summary>
+      <dl className="mt-4 grid gap-x-6 gap-y-3 text-body-sm sm:grid-cols-2">
+        {terms.map(([term, text]) => (
+          <div key={term}>
+            <dt className="font-semibold text-fg">{term}</dt>
+            <dd className="text-fg-muted">{text}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
   );
 }
 
@@ -1333,7 +1570,7 @@ function MarketChart({
     <div
       className="mt-4 flex flex-col gap-2"
       role="img"
-      aria-label={`Mercado de ${money(low)} a ${money(high)}; vaga de ${money(from)} a ${money(max)}`}
+      aria-label={`Candidatos pedem de ${money(low)} a ${money(high)}; vaga de ${money(from)} a ${money(max)}`}
     >
       <RangeRow
         x={x}

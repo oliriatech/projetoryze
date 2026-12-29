@@ -40,7 +40,7 @@ export default async function PainelClientePage({ params }: { params: Promise<{ 
     <div className="light min-h-screen bg-bg text-fg">
       <div className="mx-auto max-w-5xl px-3 py-4 sm:px-5 sm:py-10">
         <h1 className="sr-only">Painel da vaga {panel.job.title}</h1>
-        <JobPanelView panel={panel} variant="cliente" brand updatedAt={updatedAt} />
+        <JobPanelView panel={panel} variant="cliente" updatedAt={updatedAt} />
         <p className="mt-8 text-caption text-fg-muted">
           Painel gerado pela Ryze Consultoria. Os dados de candidatos são tratados conforme a LGPD: este painel mostra
           apenas números agregados.

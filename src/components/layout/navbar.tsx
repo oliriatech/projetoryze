@@ -6,6 +6,8 @@ import { getSupabaseServerClient } from "@/lib/supabase/server";
 import { cn } from "@/lib/utils";
 import { NavbarMenu } from "./navbar-menu";
 import { NavbarApp } from "./navbar-app";
+import { WhatsappClickLink } from "@/components/whatsapp/whatsapp-click-link";
+import { WHATSAPP_NUMBER } from "@/lib/whatsapp-number";
 import type { NavLink } from "./nav-links";
 
 // "Para Candidatos" is intentionally NOT here — job seekers get the dedicated
@@ -44,10 +46,13 @@ const navLinks: NavLink[] = [
  * servidor, e misturar client/server só pra pathname adicionaria uma segunda
  * viagem de rede pra sessão).
  */
-type NavbarVariant = "full" | "auth" | "app" | "gate";
+type NavbarVariant = "full" | "auth" | "app" | "gate" | "client";
 
 function getVariant(pathname: string | null): NavbarVariant {
   if (!pathname) return "full";
+  // Painel da vaga aberto pelo cliente (link sem login): só o logo e um
+  // botão para falar com a Ryze, sem o menu do site (André, 29/12).
+  if (pathname.startsWith("/painel-vaga/")) return "client";
   // Página pública de candidatura a vaga — mesma lógica de "tela de
   // formulário focada" do /cadastro/login: sem links institucionais
   // competindo com o preenchimento (aprovado pelo cliente em 2026-07-24).
@@ -82,6 +87,29 @@ export async function Navbar() {
           <Link href="/" aria-label="Ryze — página inicial">
             <Logo size="sm" tone="dark-bg" />
           </Link>
+        </div>
+      </header>
+    );
+  }
+
+  if (variant === "client") {
+    const href = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(
+      "Olá, estou vendo o painel da vaga e queria falar com a Ryze",
+    )}`;
+    return (
+      <header className="dark sticky top-0 z-50 bg-ink">
+        <div className="mx-auto flex h-18 max-w-6xl items-center justify-between px-5 lg:px-8">
+          <Logo size="sm" tone="dark-bg" />
+          <WhatsappClickLink
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            button="navbar"
+            className="rounded-full px-4 py-2 text-body-sm font-semibold text-white transition-ryze hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-500"
+            style={{ backgroundImage: "var(--gradient-ryze)" }}
+          >
+            Falar com a Ryze
+          </WhatsappClickLink>
         </div>
       </header>
     );

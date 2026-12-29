@@ -9,10 +9,12 @@ import { ignoreInterview, linkInterview } from "../actions";
 interface Props {
   interview: { id: string; title: string | null; shareUrl: string | null; date: string | null; emails: string[] };
   options: { id: string; label: string }[];
+  /** Candidato com o mesmo nome de quem falou: já vem escolhido, mas só é ligado no clique. */
+  suggestedId: string | null;
 }
 
-export function PendingInterviewRow({ interview, options }: Props) {
-  const [applicationId, setApplicationId] = useState("");
+export function PendingInterviewRow({ interview, options, suggestedId }: Props) {
+  const [applicationId, setApplicationId] = useState(suggestedId ?? "");
   const [message, setMessage] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -72,6 +74,9 @@ export function PendingInterviewRow({ interview, options }: Props) {
           Ignorar
         </Button>
       </div>
+      {suggestedId && applicationId === suggestedId && !message && (
+        <p className="mt-2 text-caption text-fg-muted">Sugestão pelo nome de quem falou. Confira antes de ligar.</p>
+      )}
       {message && <p className="mt-2 text-body-sm text-fg-muted">{message}</p>}
     </li>
   );

@@ -35,7 +35,7 @@ export interface FathomMeeting {
   url?: string | null;
   recording_start_time?: string | null;
   calendar_invitees?: FathomInvitee[] | null;
-  recorded_by?: { email?: string | null } | null;
+  recorded_by?: { name?: string | null; email?: string | null } | null;
   transcript?: FathomTranscriptItem[] | null;
   default_summary?: { markdown_formatted?: string | null } | null;
 }
@@ -68,6 +68,54 @@ export function verifyFathomSignature(
     const given = Buffer.from(sig, "base64");
     return given.length === expected.length && timingSafeEqual(given, expected);
   });
+}
+
+/** Nome sem acento, maiúscula nem pontuação, para comparar pessoas. */
+export function normalizeName(name: string): string {
+  return name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+/** Quem falou na reunião além de quem gravou, pelos nomes da transcrição. */
+export function otherSpeakers(meeting: FathomMeeting): string[] {
+  const recorder = normalizeName(meeting.recorded_by?.name ?? "");
+  const byKey = new Map<string, string>();
+  for (const item of meeting.transcript ?? []) {
+    const name = item.speaker?.display_name?.trim();
+    const key = name ? normalizeName(name) : "";
+    if (name && key && key !== recorder && !byKey.has(key)) byKey.set(key, name);
+  }
+  return [...byKey.values()];
+}
+
+/** Título das reuniões sem convite na agenda; a tela de pendentes lê os nomes de volta. */
+const SPEAKERS_TITLE_PREFIX = "Conversa com ";
+
+export function titleFromSpeakers(names: string[]): string | null {
+  return names.length > 0 ? SPEAKERS_TITLE_PREFIX + names.join(", ") : null;
+}
+
+/**
+ * Candidato sugerido para uma reunião pendente: nome e sobrenome de quem falou
+ * aparecem no nome da candidatura. Só sugere quando há um único possível; quem
+ * confirma é o recrutador, porque nome igual não garante que é a pessoa.
+ */
+export function suggestByName<T extends { id: string; name: string }>(title: string | null, people: T[]): T | null {
+  if (!title?.startsWith(SPEAKERS_TITLE_PREFIX)) return null;
+  const speakers = title
+    .slice(SPEAKERS_TITLE_PREFIX.length)
+    .split(", ")
+    .map((n) => normalizeName(n).split(" "))
+    .filter((tokens) => tokens.length >= 2);
+  const found = people.filter((p) => {
+    const tokens = new Set(normalizeName(p.name).split(" "));
+    return speakers.some((s) => s.every((t) => tokens.has(t)));
+  });
+  return found.length === 1 ? found[0] : null;
 }
 
 /** Transcrição em texto corrido: "[00:01:23] Nome: fala". */

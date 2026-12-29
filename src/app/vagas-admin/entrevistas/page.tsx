@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
+import { suggestByName } from "@/lib/fathom/client";
 import { PendingInterviewRow } from "./pending-row";
 
 export const metadata = { title: "Entrevistas do Fathom — Ryze" };
@@ -9,8 +10,8 @@ const LINKABLE_STAGES = ["contato", "entrevista_ryze", "finalista_enviado", "ent
 
 /**
  * Reuniões do Fathom que chegaram sem candidato com o mesmo e-mail (0033).
- * Normalmente: candidato que usou outro e-mail no convite, ou reunião com
- * cliente. O recrutador liga ao candidato certo ou ignora.
+ * Normalmente: Meet aberto na hora, sem convite na agenda, candidato que usou
+ * outro e-mail, ou reunião com cliente. O recrutador liga ao candidato certo ou ignora.
  */
 export default async function EntrevistasPendentesPage() {
   const supabase = getSupabaseAdminClient();
@@ -31,7 +32,7 @@ export default async function EntrevistasPendentesPage() {
 
   const options = (applications ?? []).map((a) => {
     const job = Array.isArray(a.ats_job_postings) ? a.ats_job_postings[0] : a.ats_job_postings;
-    return { id: a.id, label: `${a.name} — ${job?.title ?? "vaga"} (${a.email})` };
+    return { id: a.id, name: a.name, label: `${a.name} — ${job?.title ?? "vaga"} (${a.email})` };
   });
 
   return (
@@ -41,7 +42,7 @@ export default async function EntrevistasPendentesPage() {
       </Link>
       <h1 className="mt-3 font-display text-display-md font-semibold text-fg">Entrevistas do Fathom sem candidato</h1>
       <p className="mt-1 max-w-3xl text-body-sm text-fg-muted">
-        Reuniões gravadas em que nenhum convidado tem o e-mail de uma candidatura. Ligue ao candidato certo para trazer o
+        Reuniões gravadas sem convite na agenda, ou em que nenhum convidado tem o e-mail de uma candidatura. Ligue ao candidato certo para trazer o
         resumo e a transcrição para o card, ou ignore (ex.: reunião com cliente). Do que foi dito nessas reuniões, nada é
         guardado até você ligar.
       </p>
@@ -63,6 +64,7 @@ export default async function EntrevistasPendentesPage() {
                 emails: i.invitee_emails ?? [],
               }}
               options={options}
+              suggestedId={suggestByName(i.title, options)?.id ?? null}
             />
           ))}
         </ul>
